@@ -26,12 +26,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut sorted: Vec<_> = counts.iter().collect();
 
     sorted.sort_by_key(|a| a.1);
+
+    let least_common = &sorted[0..3];
+    println!("Least common: {:?}", least_common);
+
+    let mult = least_common.iter().fold(1, |m, &v| m * v.0);
+    println!("Least: {}", mult);
+
     sorted.reverse();
 
     let most_common = &sorted[0..3];
+    println!("Most common: {:?}", most_common);
 
     let mult = most_common.iter().fold(1, |m, &v| m * v.0);
-    println!("{}", mult);
+    println!("Most: {}", mult);
 
     Ok(())
 }
