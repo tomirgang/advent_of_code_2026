@@ -3,6 +3,13 @@ use std::env;
 use std::fmt;
 use std::process::exit;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LampType {
+    Corner,
+    Edge,
+    Inner,
+}
+
 #[derive(Debug, Clone)]
 struct Lamp {
     value: usize,
@@ -11,6 +18,7 @@ struct Lamp {
     left: Option<usize>,
     right: Option<usize>,
     connections: Vec<usize>,
+    lamp_type: Option<LampType>,
 }
 
 impl Lamp {
@@ -36,6 +44,7 @@ impl Lamp {
             left: None,
             right: None,
             connections,
+            lamp_type: None,
         }
     }
 }
@@ -92,11 +101,21 @@ impl Grid {
                 bottom: None,
                 left: None,
                 right: None,
+                lamp_type: None,
                 connections: Vec::new(),
             });
             if !target.connections.contains(&from) {
                 target.connections.push(from);
             }
+        }
+
+        for lamp in self.lamps.values_mut() {
+            let lamp_type = match lamp.connections.len() {
+                2 => Some(LampType::Corner),
+                3 => Some(LampType::Edge),
+                4 => Some(LampType::Inner),
+                _ => None,
+            };
         }
     }
 
@@ -104,7 +123,7 @@ impl Grid {
         let first_corner_id = self
             .lamps
             .values()
-            .find(|lamp| lamp.connections.len() == 2)
+            .find(|lamp| lamp.lamp_type == Some(LampType::Corner))
             .unwrap()
             .value;
 
@@ -128,6 +147,7 @@ impl Grid {
 
         loop {
             self.proc_lamp(current);
+
             let lamp = self.lamps.get(&current).unwrap();
 
             if let Some(right_id) = lamp.right {
@@ -188,106 +208,74 @@ impl Grid {
             return;
         }
 
-        let link_count = self.lamps.get(&lamp_id).unwrap().connections.len();
-
-        println!(
-            "Processing lamp {:?} with {} links and {} free links: {:?}",
-            self.lamps.get(&lamp_id),
-            link_count,
-            links.len(),
-            links
-        );
-
-        match link_count {
-            4 => {
-                // inner lamp, should have all sides connected
-                // left and top needs to be set, we process from top-left to bottom-right corner
-                assert!(self.lamps.get(&lamp_id).unwrap().left.is_some());
-                assert!(self.lamps.get(&lamp_id).unwrap().top.is_some());
-
-                // get candidates for bottom lamp
-                let left_id = self.lamps.get(&lamp_id).unwrap().left.unwrap();
-                let left_bottom_id = self.lamps.get(&left_id).unwrap().bottom.unwrap();
-                let left_bottom_links = self.get_free_links(left_bottom_id);
-
-                // intersect left_bottom_links with links to find the common free link
-                let common_link = *links
-                    .iter()
-                    .find(|&&link| left_bottom_links.contains(&link))
-                    .unwrap();
-                // assign the common link to the bottom of the current lamp
-                self.lamps.get_mut(&lamp_id).unwrap().bottom = Some(common_link);
-
-                // assign the remaining link to the right of the current lamp
-                let right_link = *links.iter().find(|&&link| link != common_link).unwrap();
-                self.lamps.get_mut(&lamp_id).unwrap().right = Some(right_link);
-            }
-            3 => {
-                // edge lamp
-
+        match self.lamps.get(&lamp_id).unwrap().lamp_type.unwrap() {
+            LampType::Corner => {
                 if links.len() == 1 {
-                    // right side edge
-                    assert!(self.lamps.get(&lamp_id).unwrap().bottom.is_none());
-                    self.lamps.get_mut(&lamp_id).unwrap().bottom = Some(links[0]);
-                }
-
-                if links.len() == 2 {
-                    if self.lamps.get(&lamp_id).unwrap().left.is_some() {
-                        // top edge
-                        // get candidates for bottom lamp
-                        let left_id = self.lamps.get(&lamp_id).unwrap().left.unwrap();
-                        let left_bottom_id = self.lamps.get(&left_id).unwrap().bottom.unwrap();
-                        let left_bottom_links = self.get_free_links(left_bottom_id);
-
-                        // intersect left_bottom_links with links to find the common free link
-                        let common_link = *links
-                            .iter()
-                            .find(|&&link| left_bottom_links.contains(&link))
-                            .unwrap();
-                        // assign the common link to the bottom of the current lamp
-                        self.lamps.get_mut(&lamp_id).unwrap().bottom = Some(common_link);
-
-                        // assign the remaining link to the right of the current lamp
-                        let right_link = *links.iter().find(|&&link| link != common_link).unwrap();
-                        self.lamps.get_mut(&lamp_id).unwrap().right = Some(right_link);
+                    let link = links[0];
+                    let lamp = self.lamps.get_mut(&lamp_id).unwrap();
+                    if lamp.left.is_some() {
+                        lamp.bottom = Some(link);
+                    } else if lamp.top.is_some() {
+                        lamp.right = Some(link);
                     } else {
-                        // left edge
-                        assert!(self.lamps.get(&lamp_id).unwrap().top.is_some());
-
-                        let top_id = self.lamps.get(&lamp_id).unwrap().top.unwrap();
-                        let top_right_id = self.lamps.get(&top_id).unwrap().right.unwrap();
-                        let right_id = self.lamps.get(&top_right_id).unwrap().bottom.unwrap();
-
-                        // assign the right of the current lamp
-                        self.lamps.get_mut(&lamp_id).unwrap().right = Some(right_id);
-
-                        // assign the remaining link to the bottom of the current lamp
-                        let bottom_link = *links.iter().find(|&&link| link != right_id).unwrap();
-                        self.lamps.get_mut(&lamp_id).unwrap().bottom = Some(bottom_link);
+                        panic!("Unexpected corner lamp configuration: {:?}", lamp);
                     }
                 } else {
-                    eprint!(
-                        "Unexpected number of free links for edge lamp {:?}: {}",
-                        self.lamps.get(&lamp_id),
-                        links.len()
+                    panic!("Corner lamp has more than one free link");
+                }
+            }
+            LampType::Edge => {
+                let lamp = self.lamps.get(&lamp_id).unwrap();
+
+                if lamp.top.is_some() && lamp.left.is_some() {
+                    // right edge lamp
+                    assert!(
+                        links.len() == 1,
+                        "Right edge lamp should have exactly one free link"
                     );
-                    exit(1);
+                    let right_id = links[0];
+                    self.lamps.get_mut(&lamp_id).unwrap().right = Some(right_id);
+                } else {
+                    assert!(
+                        links.len() == 2,
+                        "Upper and left edge lamp should have exactly two free links"
+                    );
+
+                    let bottom_id = if lamp.left.is_some() && lamp.top.is_none() {
+                        // upper edge lamp
+                        // calculate bottom link
+                        let left_bottom_id =
+                            self.lamps.get(&lamp.left.unwrap()).unwrap().bottom.unwrap();
+                        let left_bottom_free_links = self.get_free_links(left_bottom_id);
+                        // get intersection of free links and links
+                        links
+                            .iter()
+                            .cloned()
+                            .filter(|x| left_bottom_free_links.contains(x))
+                            .next()
+                    } else if lamp.top.is_some() && lamp.left.is_none() {
+                        // left edge lamp
+                        // calculate right link
+                        let top_right_id =
+                            self.lamps.get(&lamp.top.unwrap()).unwrap().right.unwrap();
+                        let top_right_free_links = self.get_free_links(top_right_id);
+                        links
+                            .iter()
+                            .cloned()
+                            .filter(|x| top_right_free_links.contains(x))
+                            .next()
+                    } else {
+                        None
+                    };
+
+                    assert!(
+                        bottom_id.is_some(),
+                        "Failed to determine bottom link for edge lamp"
+                    );
                 }
             }
-            2 => {
-                // corner lamp
-                assert!(self.lamps.get(&lamp_id).unwrap().left.is_some());
-                if links.len() == 1 {
-                    // set free link as bottom link
-                    self.lamps.get_mut(&lamp_id).unwrap().bottom = Some(links[0]);
-                }
-            }
-            _ => {
-                eprint!(
-                    "Unexpected free link count for lamp {:?}",
-                    self.lamps.get(&lamp_id)
-                );
-                exit(1);
+            LampType::Inner => {
+                // Process Inner lamp
             }
         }
 
