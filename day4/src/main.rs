@@ -1,45 +1,64 @@
-use std::{env, f32::consts::E};
+use std::env;
 
 const CANDIDATES: [char; 6] = ['r', 'o', 'y', 'g', 'b', 'v'];
 
-fn fill_gaps(code: &str, len: usize) -> Vec<String> {
-    let mut results = Vec::new();
+fn code_to_program(code: &str) -> String {
+    let code_chars: Vec<char> = code.chars().collect();
 
-    let mut prefix = code[..len].to_owned();
-    if !prefix.contains('?') {
-        results.push(prefix);
-    } else {
-        let mut parts: Vec<String> = vec![prefix.clone()];
-        for i in 1..code.len() / len {
-            let part = code[i * len..(i + 1) * len].to_owned();
-            parts.push(part);
+    for i in 1..=code.len() {
+        let prefix = &code[..i];
+
+        let prefix: String = if prefix.contains("?") {
+            let mut ch: Vec<char> = prefix.chars().collect();
+            for i in 0..ch.len() {
+                if ch[i] == '?' {
+                    let mut j = i + prefix.len();
+                    while j < code.len() {
+                        if code_chars[j] != '?' {
+                            ch[i] = code_chars[j];
+                            break;
+                        }
+                        j += prefix.len();
+                    }
+                    if ch[i] == '?' {
+                        ch[i] = 'r';
+                    }
+                }
+            }
+            let prefix: String = ch.iter().collect();
+            prefix
+        } else {
+            prefix.to_string()
+        };
+
+        let repeated = &prefix.repeat((code.len() / prefix.len()) + 1)[..code.len()];
+
+        if is_equal(code, repeated) {
+            println!("{} == {}", code, repeated);
+            return prefix;
         }
-
-        println!("Parts: {:?}", parts);
     }
 
-    results
+    code.to_owned()
 }
 
-fn code_to_program(code: &str) -> String {
-    // rgbrgbrgbr
+fn is_equal(code: &str, solution: &str) -> bool {
+    let pairs: Vec<(char, char)> = code
+        .chars()
+        .into_iter()
+        .zip(solution.chars().into_iter())
+        .collect();
 
-    // Search prefix which gives the full string if repeated
-    for i in 1..=code.len() {
-        let code_list: Vec<String> = fill_gaps(code, i);
-
-        for code in code_list {
-            let prefix = &code[..i];
-            let repeated = &prefix.repeat(code.len())[..code.len()];
-
-            println!("Checking prefix: {}", prefix);
-
-            if repeated == code {
-                return prefix.to_string();
-            }
+    for (cc, sc) in pairs {
+        if cc == '?' {
+            continue;
+        }
+        if cc != sc {
+            return false;
         }
     }
-    code.to_string()
+
+    true
 }
 
 fn codes_to_programs(codes: &[&str]) -> Vec<String> {
@@ -62,4 +81,12 @@ fn main() {
     for (program, code) in programs.iter().zip(codes.iter()) {
         println!("{} -> {}", code, program);
     }
+
+    let programs_len: usize = programs.iter().map(|p| p.len()).sum();
+    println!("Solution: {}", programs_len);
+
+    let big_code = codes.join("");
+    let program = code_to_program(&big_code);
+    println!("Big program: {}", program);
+    println!("Solution 2: {}", program.len());
 }
