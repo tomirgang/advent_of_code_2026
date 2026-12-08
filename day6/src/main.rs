@@ -1,310 +1,208 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::fmt;
-use std::process::exit;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LampType {
-    Corner,
-    Edge,
-    Inner,
-}
+/// Undirected lamp graph: lamp id -> ids of connected lamps.
+type Graph = HashMap<usize, Vec<usize>>;
 
-#[derive(Debug, Clone)]
-struct Lamp {
-    value: usize,
-    top: Option<usize>,
-    bottom: Option<usize>,
-    left: Option<usize>,
-    right: Option<usize>,
-    connections: Vec<usize>,
-    lamp_type: Option<LampType>,
-}
+fn parse_graph(input: &str) -> Graph {
+    let mut graph = Graph::new();
 
-impl Lamp {
-    fn from_string(line: &str) -> Lamp {
-        let line = line.trim();
+    for line in input.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (id, connections) = line.split_once('-').unwrap_or((line, ""));
+        let id: usize = id.trim().parse().unwrap();
+        graph.entry(id).or_default();
 
-        let parts = line.split("-").collect::<Vec<&str>>();
-        let id = parts[0].parse::<usize>().unwrap();
-
-        let connections = if parts.len() > 1 {
-            parts[1]
-                .split(",")
-                .map(|s| s.trim().parse::<usize>().unwrap())
-                .collect::<Vec<usize>>()
-        } else {
-            Vec::new()
-        };
-
-        Lamp {
-            value: id,
-            top: None,
-            bottom: None,
-            left: None,
-            right: None,
-            connections,
-            lamp_type: None,
+        for other in connections
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let other: usize = other.parse().unwrap();
+            for (a, b) in [(id, other), (other, id)] {
+                let neighbors = graph.entry(a).or_default();
+                if !neighbors.contains(&b) {
+                    neighbors.push(b);
+                }
+            }
         }
     }
+
+    graph
 }
 
-#[derive(Debug, Clone)]
+fn bfs(graph: &Graph, start: usize) -> HashMap<usize, usize> {
+    let mut dist = HashMap::from([(start, 0)]);
+    let mut queue = VecDeque::from([start]);
+    while let Some(u) = queue.pop_front() {
+        let d = dist[&u];
+        for &n in &graph[&u] {
+            if !dist.contains_key(&n) {
+                dist.insert(n, d + 1);
+                queue.push_back(n);
+            }
+        }
+    }
+    dist
+}
+
+type Coord = (i64, i64);
+
+/// Lamps stored row by row; the neighbors of a cell follow from its index.
+/// `origin` is the coordinate of the top-left cell.
 struct Grid {
-    lamps: HashMap<usize, Lamp>,
-    top_left_corner: Option<usize>,
-    width: Option<usize>,
-    height: Option<usize>,
+    cells: Vec<usize>,
+    width: usize,
+    height: usize,
+    origin: Coord,
 }
 
 impl Grid {
-    fn from_lines(lines: Vec<&str>) -> Self {
-        let mut lamps = HashMap::new();
-
-        for line in lines {
-            let lamp = Lamp::from_string(line);
-            lamps.insert(lamp.value, lamp);
-        }
-
-        let mut map = Self {
-            lamps,
-            top_left_corner: None,
-            width: None,
-            height: None,
-        };
-
-        map.complete_by_edges();
-
-        for lamp in map.lamps.values() {
-            println!(
-                "Lamp value: {}: connections: {:?}",
-                lamp.value, lamp.connections
-            );
-        }
-
-        map.connect_lamps();
-
-        map
-    }
-
-    fn complete_by_edges(&mut self) {
-        let edges: Vec<(usize, usize)> = self
-            .lamps
-            .values()
-            .flat_map(|lamp| lamp.connections.iter().map(move |&c| (lamp.value, c)))
-            .collect();
-
-        for (from, to) in edges {
-            let target = self.lamps.entry(to).or_insert_with(|| Lamp {
-                value: to,
-                top: None,
-                bottom: None,
-                left: None,
-                right: None,
-                lamp_type: None,
-                connections: Vec::new(),
-            });
-            if !target.connections.contains(&from) {
-                target.connections.push(from);
-            }
-        }
-
-        for lamp in self.lamps.values_mut() {
-            let lamp_type = match lamp.connections.len() {
-                2 => Some(LampType::Corner),
-                3 => Some(LampType::Edge),
-                4 => Some(LampType::Inner),
-                _ => None,
+    /// Places every lamp at (row, col) using BFS distances from two corners:
+    /// dist(top_left, v) = r + c and dist(top_right, v) = r + (width - 1 - c).
+    fn from_graph(graph: &Graph) -> Self {
+        let n = graph.len();
+        if n <= 1 {
+            return Self {
+                cells: graph.keys().copied().collect(),
+                width: n,
+                height: n,
+                origin: (0, 0),
             };
         }
-    }
 
-    fn connect_lamps(&mut self) {
-        let first_corner_id = self
-            .lamps
-            .values()
-            .find(|lamp| lamp.lamp_type == Some(LampType::Corner))
-            .unwrap()
-            .value;
+        // Corners have the minimal degree: 2 in a 2D grid, 1 in a single line.
+        let min_degree = graph.values().map(Vec::len).min().unwrap();
+        let mut corners: Vec<usize> = graph
+            .iter()
+            .filter(|(_, neighbors)| neighbors.len() == min_degree)
+            .map(|(&id, _)| id)
+            .collect();
+        corners.sort_unstable();
 
-        self.top_left_corner = Some(first_corner_id);
+        let top_left = corners[0];
+        let dist_tl = bfs(graph, top_left);
+        assert_eq!(dist_tl.len(), n, "lamp graph is not connected");
 
-        let (mut current, mut start_of_row) = {
-            // set initial edges
-            let first_corner = self.lamps.get_mut(&first_corner_id).unwrap();
-            first_corner.right = Some(first_corner.connections[0]);
-            first_corner.bottom = Some(first_corner.connections[1]);
-
-            (first_corner.right.unwrap(), first_corner.bottom)
+        let top_right = if min_degree == 1 {
+            corners[1]
+        } else {
+            let opposite = corners.iter().map(|k| dist_tl[k]).max().unwrap();
+            *corners
+                .iter()
+                .find(|&&k| k != top_left && dist_tl[&k] != opposite)
+                .unwrap()
         };
+        let dist_tr = bfs(graph, top_right);
 
-        self.update_link_partners(first_corner_id);
+        let width = dist_tl[&top_right] + 1;
+        assert_eq!(n % width, 0, "lamps do not form a rectangular grid");
+        let height = n / width;
 
-        println!(
-            "Starting with first corner lamp: {:?}",
-            self.lamps.get(&first_corner_id)
-        );
+        let mut cells = vec![None; n];
+        for &v in graph.keys() {
+            let col = (dist_tl[&v] + width - 1 - dist_tr[&v]) / 2;
+            let row = dist_tl[&v] - col;
+            let cell = &mut cells[row * width + col];
+            assert!(cell.is_none(), "two lamps mapped to ({row}, {col})");
+            *cell = Some(v);
+        }
 
-        loop {
-            self.proc_lamp(current);
-
-            let lamp = self.lamps.get(&current).unwrap();
-
-            if let Some(right_id) = lamp.right {
-                current = right_id;
-            } else {
-                if let Some(start_of_row_id) = start_of_row {
-                    let lamp = self.lamps.get(&start_of_row_id).unwrap();
-                    println!("{}", self);
-                    println!("Moving to the next row starting with lamp: {:?}", lamp);
-                    start_of_row = lamp.bottom;
-                    current = start_of_row_id;
-                } else {
-                    break;
-                }
-            }
+        Self {
+            cells: cells.into_iter().map(Option::unwrap).collect(),
+            width,
+            height,
+            origin: (0, 0),
         }
     }
 
-    fn get_free_links(&self, lamp_id: usize) -> Vec<usize> {
-        // get links
-        let mut links = self.lamps.get(&lamp_id).unwrap().connections.clone();
-
-        // remove used links
-        if let Some(top) = self.lamps.get(&lamp_id).unwrap().top {
-            links.retain(|&x| x != top);
-        }
-        if let Some(bottom) = self.lamps.get(&lamp_id).unwrap().bottom {
-            links.retain(|&x| x != bottom);
-        }
-        if let Some(left) = self.lamps.get(&lamp_id).unwrap().left {
-            links.retain(|&x| x != left);
-        }
-        if let Some(right) = self.lamps.get(&lamp_id).unwrap().right {
-            links.retain(|&x| x != right);
-        }
-        links
+    fn rows(&self) -> impl Iterator<Item = &[usize]> {
+        self.cells.chunks(self.width.max(1))
     }
 
-    fn update_link_partners(&mut self, lamp_id: usize) {
-        if let Some(top_id) = self.lamps.get(&lamp_id).unwrap().top {
-            self.lamps.get_mut(&top_id).unwrap().bottom = Some(lamp_id);
+    fn center_value(&self) -> usize {
+        let center_row = self.height / 2;
+        let center_col = self.width / 2;
+        self.cells[center_row * self.width + center_col]
+    }
+
+    fn rotate_grid(&self) -> Self {
+        let mut new_cells = vec![0; self.cells.len()];
+        for row in 0..self.height {
+            for col in 0..self.width {
+                new_cells[col * self.height + (self.height - 1 - row)] =
+                    self.cells[row * self.width + col];
+            }
         }
-        if let Some(bottom_id) = self.lamps.get(&lamp_id).unwrap().bottom {
-            self.lamps.get_mut(&bottom_id).unwrap().top = Some(lamp_id);
-        }
-        if let Some(left_id) = self.lamps.get(&lamp_id).unwrap().left {
-            self.lamps.get_mut(&left_id).unwrap().right = Some(lamp_id);
-        }
-        if let Some(right_id) = self.lamps.get(&lamp_id).unwrap().right {
-            self.lamps.get_mut(&right_id).unwrap().left = Some(lamp_id);
+        Self {
+            cells: new_cells,
+            width: self.height,
+            height: self.width,
+            origin: self.origin,
         }
     }
 
-    fn proc_lamp(&mut self, lamp_id: usize) {
-        let links = self.get_free_links(lamp_id);
-
-        if links.is_empty() {
-            return;
-        }
-
-        match self.lamps.get(&lamp_id).unwrap().lamp_type.unwrap() {
-            LampType::Corner => {
-                if links.len() == 1 {
-                    let link = links[0];
-                    let lamp = self.lamps.get_mut(&lamp_id).unwrap();
-                    if lamp.left.is_some() {
-                        lamp.bottom = Some(link);
-                    } else if lamp.top.is_some() {
-                        lamp.right = Some(link);
-                    } else {
-                        panic!("Unexpected corner lamp configuration: {:?}", lamp);
-                    }
-                } else {
-                    panic!("Corner lamp has more than one free link");
-                }
-            }
-            LampType::Edge => {
-                let lamp = self.lamps.get(&lamp_id).unwrap();
-
-                if lamp.top.is_some() && lamp.left.is_some() {
-                    // right edge lamp
-                    assert!(
-                        links.len() == 1,
-                        "Right edge lamp should have exactly one free link"
-                    );
-                    let right_id = links[0];
-                    self.lamps.get_mut(&lamp_id).unwrap().right = Some(right_id);
-                } else {
-                    assert!(
-                        links.len() == 2,
-                        "Upper and left edge lamp should have exactly two free links"
-                    );
-
-                    let bottom_id = if lamp.left.is_some() && lamp.top.is_none() {
-                        // upper edge lamp
-                        // calculate bottom link
-                        let left_bottom_id =
-                            self.lamps.get(&lamp.left.unwrap()).unwrap().bottom.unwrap();
-                        let left_bottom_free_links = self.get_free_links(left_bottom_id);
-                        // get intersection of free links and links
-                        links
-                            .iter()
-                            .cloned()
-                            .filter(|x| left_bottom_free_links.contains(x))
-                            .next()
-                    } else if lamp.top.is_some() && lamp.left.is_none() {
-                        // left edge lamp
-                        // calculate right link
-                        let top_right_id =
-                            self.lamps.get(&lamp.top.unwrap()).unwrap().right.unwrap();
-                        let top_right_free_links = self.get_free_links(top_right_id);
-                        links
-                            .iter()
-                            .cloned()
-                            .filter(|x| top_right_free_links.contains(x))
-                            .next()
-                    } else {
-                        None
-                    };
-
-                    assert!(
-                        bottom_id.is_some(),
-                        "Failed to determine bottom link for edge lamp"
-                    );
-                }
-            }
-            LampType::Inner => {
-                // Process Inner lamp
+    fn flip_grid(&self) -> Self {
+        let mut new_cells = vec![0; self.cells.len()];
+        for row in 0..self.height {
+            for col in 0..self.width {
+                new_cells[(self.height - 1 - row) * self.width + col] =
+                    self.cells[row * self.width + col];
             }
         }
+        Self {
+            cells: new_cells,
+            width: self.width,
+            height: self.height,
+            origin: self.origin,
+        }
+    }
 
-        self.update_link_partners(lamp_id);
+    fn get_light_coordinates(&self, light_id: usize) -> Option<Coord> {
+        self.cells.iter().position(|&v| v == light_id).map(|idx| {
+            (
+                self.origin.0 + (idx / self.width) as i64,
+                self.origin.1 + (idx % self.width) as i64,
+            )
+        })
+    }
 
-        println!("Processed lamp: {:?}", self.lamps.get(&lamp_id));
+    /// All 8 orientations: 4 rotations, each with and without a flip.
+    fn orientations(self) -> Vec<Grid> {
+        let mut result = Vec::with_capacity(8);
+        let mut grid = self;
+        for _ in 0..4 {
+            result.push(grid.flip_grid());
+            let next = grid.rotate_grid();
+            result.push(grid);
+            grid = next;
+        }
+        result
+    }
+
+    /// Rotates, flips and translates the grid so that every `(lamp, coord)` in
+    /// `targets` matches. Returns `None` if no orientation satisfies all targets.
+    fn orient_to(self, targets: &[(usize, Coord)]) -> Option<Grid> {
+        let &(anchor, anchor_target) = targets.first()?;
+
+        self.orientations().into_iter().find_map(|mut grid| {
+            grid.origin = (0, 0);
+            let (r, c) = grid.get_light_coordinates(anchor)?;
+            grid.origin = (anchor_target.0 - r, anchor_target.1 - c);
+
+            targets
+                .iter()
+                .all(|&(lamp, pos)| grid.get_light_coordinates(lamp) == Some(pos))
+                .then_some(grid)
+        })
     }
 }
 
 impl fmt::Display for Grid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let top_left = self.top_left_corner.unwrap();
-        let lamps = &self.lamps;
-
-        let mut current = Some(top_left);
-        let mut start_of_next_row = lamps.get(&top_left).and_then(|lamp| lamp.bottom);
-
-        while let Some(id) = current {
-            write!(f, "{}", id)?;
-            current = lamps.get(&id).and_then(|lamp| lamp.right);
-            if current.is_none() {
-                write!(f, "\n")?;
-                current = start_of_next_row;
-                start_of_next_row = current
-                    .and_then(|c| lamps.get(&c))
-                    .and_then(|lamp| lamp.bottom);
-            } else {
-                write!(f, " - ")?;
-            }
+        for row in self.rows() {
+            let line: Vec<String> = row.iter().map(usize::to_string).collect();
+            writeln!(f, "{}", line.join(" - "))?;
         }
         Ok(())
     }
@@ -317,12 +215,19 @@ fn main() {
         return;
     }
 
-    let file = &args[1];
-    let input = std::fs::read_to_string(file).unwrap();
+    let input = std::fs::read_to_string(&args[1]).unwrap();
+    let graph = parse_graph(&input);
+    let grid = Grid::from_graph(&graph);
 
-    let lines = input.lines().collect::<Vec<&str>>();
+    println!("Grid ({}x{})", grid.width, grid.height);
+    println!("Center value: {}", grid.center_value());
 
-    let grid = Grid::from_lines(lines);
+    let grid = grid
+        .orient_to(&[(1, (47, 30)), (2, (29, 59)), (3, (56, 35))])
+        .expect("no rotation/flip matches the target coordinates");
 
-    println!("Grid:\n{}", grid);
+    println!(
+        "Position of lamp 2026: {:?}",
+        grid.get_light_coordinates(2026)
+    );
 }
