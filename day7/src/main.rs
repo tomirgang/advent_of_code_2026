@@ -2,7 +2,6 @@ use regex::Regex;
 use std::collections::HashMap;
 use std::env;
 use std::fmt::{self, Display, Formatter};
-use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 struct Vector {
@@ -98,8 +97,6 @@ fn parse_instructions(lines: Vec<&str>) -> HashMap<String, Instruction> {
                 panic!("Unrecognized instruction format: {}", l);
             };
 
-            println!("Parsed instruction: {}", &instruction);
-
             (instruction.name.clone(), instruction)
         })
         .collect::<HashMap<_, _>>()
@@ -115,9 +112,18 @@ fn main() {
     let file = &args[1];
     let input = std::fs::read_to_string(file).unwrap();
 
-    let lines = input.lines().collect::<Vec<&str>>();
+    let lines = input
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<&str>>();
+
+    let line_cnt = lines.len();
 
     let mut instructions = parse_instructions(lines);
+
+    println!("{} == {}", line_cnt, instructions.len());
+    assert!(line_cnt == instructions.len());
 
     let mut incomplete_instructions = instructions
         .iter()
