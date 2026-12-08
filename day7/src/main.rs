@@ -2,7 +2,6 @@ use regex::Regex;
 use std::collections::HashMap;
 use std::env;
 use std::fmt::{self, Display, Formatter};
-use std::hash::Hash;
 
 #[derive(Clone, Debug)]
 struct Vector {
