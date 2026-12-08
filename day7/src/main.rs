@@ -2,6 +2,7 @@ use regex::Regex;
 use std::collections::HashMap;
 use std::env;
 use std::fmt::{self, Display, Formatter};
+use std::hash::Hash;
 
 #[derive(Clone, Debug)]
 struct Vector {
@@ -47,7 +48,9 @@ impl Display for Instruction {
     }
 }
 
-fn parse_instructions(lines: Vec<&str>) -> HashMap<String, Instruction> {
+fn parse_instructions(lines: Vec<&str>) -> Vec<Instruction> {
+    let line_cnt = lines.len();
+
     let re_absolute = Regex::new(r"(?P<name>\w+)\s*is at\s*(?P<x>\d+),(?P<y>\d+)").unwrap();
     let re_relative =
         Regex::new(r"(?P<name>\w+)\s*is\s*(?P<x>[+-]?\d+),(?P<y>[+-]?\d+)\s*from\s*(?P<ref>\w+)")
@@ -55,7 +58,7 @@ fn parse_instructions(lines: Vec<&str>) -> HashMap<String, Instruction> {
     let re_between =
         Regex::new(r"(?P<name>\w+)\s*is between\s*(?P<ref1>\w+)\s*and\s*(?P<ref2>\w+)").unwrap();
 
-    lines
+    let instructions = lines
         .into_iter()
         .filter(|l| !l.is_empty())
         .map(|l| {
@@ -63,7 +66,6 @@ fn parse_instructions(lines: Vec<&str>) -> HashMap<String, Instruction> {
                 let name = &caps["name"];
                 let x: i32 = caps["x"].parse().unwrap();
                 let y: i32 = caps["y"].parse().unwrap();
-                println!("Name: {name}, X: {x}, Y: {y}");
                 Instruction {
                     name: name.to_string(),
                     point: Some(Vector { x, y }),
@@ -75,7 +77,6 @@ fn parse_instructions(lines: Vec<&str>) -> HashMap<String, Instruction> {
                 let x: i32 = caps["x"].parse().unwrap();
                 let y: i32 = caps["y"].parse().unwrap();
                 let reference = &caps["ref"];
-                println!("Name: {name}, X: {x}, Y: {y}, Ref: {reference}");
                 Instruction {
                     name: name.to_string(),
                     point: None,
@@ -86,7 +87,6 @@ fn parse_instructions(lines: Vec<&str>) -> HashMap<String, Instruction> {
                 let name = &caps["name"];
                 let ref1 = &caps["ref1"];
                 let ref2 = &caps["ref2"];
-                println!("Name: {name}, Ref1: {ref1}, Ref2: {ref2}");
                 Instruction {
                     name: name.to_string(),
                     point: None,
@@ -97,9 +97,21 @@ fn parse_instructions(lines: Vec<&str>) -> HashMap<String, Instruction> {
                 panic!("Unrecognized instruction format: {}", l);
             };
 
-            (instruction.name.clone(), instruction)
+            instruction
         })
-        .collect::<HashMap<_, _>>()
+        .collect::<Vec<Instruction>>();
+
+    assert!(instructions.len() == line_cnt);
+
+    instructions
+}
+
+fn filter_incomplete_instructions(instructions: &Vec<Instruction>) -> Vec<Instruction> {
+    instructions
+        .into_iter()
+        .filter(|instr| instr.point.is_none())
+        .map(|instr| instr.clone())
+        .collect::<Vec<_>>()
 }
 
 fn main() {
@@ -118,24 +130,22 @@ fn main() {
         .filter(|l| !l.is_empty())
         .collect::<Vec<&str>>();
 
-    let line_cnt = lines.len();
-
+    // parse instructions from lines
     let mut instructions = parse_instructions(lines);
 
-    println!("{} == {}", line_cnt, instructions.len());
-    assert!(line_cnt == instructions.len());
+    // find instructions without absolute point
+    let mut incomplete_instructions = filter_incomplete_instructions(&instructions);
+    println!("Incomplete instructions: {}", incomplete_instructions.len());
 
-    let mut incomplete_instructions = instructions
-        .iter()
-        .filter(|(_, instr)| {
-            matches!(
-                instr.instruction_type,
-                Type::RELATIVE(_) | Type::MIDDLE(_, _)
-            )
-        })
-        .map(|(_name, instr)| instr.clone())
-        .collect::<Vec<_>>();
+    // fill coordinate map with instructions that have absolute points
+    let mut coordinate_map: HashMap<String, Vector> = HashMap::new();
+    for instr in &instructions {
+        if let Some(point) = &instr.point {
+            coordinate_map.insert(instr.name.clone(), point.clone());
+        }
+    }
 
+    // resolve non-absolute instructions
     let mut last_incomplete_count = incomplete_instructions.len();
     loop {
         if incomplete_instructions.is_empty() {
@@ -145,49 +155,40 @@ fn main() {
         for instr in &incomplete_instructions {
             match &instr.instruction_type {
                 Type::RELATIVE(reference) => {
-                    if let Some(ref_instr) = instructions.get(reference) {
-                        if let Some(point) = ref_instr.point.clone() {
-                            let relative = instr.vector.clone().unwrap();
-                            let resolved_point = Vector {
-                                x: point.x + relative.x,
-                                y: point.y + relative.y,
-                            };
-                            println!(
-                                "Resolved {} to ({}, {})",
-                                &instr.name, &resolved_point.x, &resolved_point.y
-                            );
-                            instructions.get_mut(&instr.name).unwrap().point = Some(resolved_point);
-                        }
+                    if let Some(point) = coordinate_map.get(reference) {
+                        let relative = instr.vector.clone().unwrap();
+                        let resolved_point = Vector {
+                            x: point.x + relative.x,
+                            y: point.y + relative.y,
+                        };
+                        coordinate_map.insert(instr.name.clone(), resolved_point);
                     }
                 }
                 Type::MIDDLE(ref1, ref2) => {
-                    if let (Some(ref_instr1), Some(ref_instr2)) =
-                        (instructions.get(ref1), instructions.get(ref2))
+                    if let (Some(point1), Some(point2)) =
+                        (coordinate_map.get(ref1), coordinate_map.get(ref2))
                     {
-                        if let (Some(point1), Some(point2)) =
-                            (ref_instr1.point.clone(), ref_instr2.point.clone())
-                        {
-                            let resolved_point = Vector {
-                                x: (point1.x + point2.x) / 2,
-                                y: (point1.y + point2.y) / 2,
-                            };
-                            println!(
-                                "Resolved {} to ({}, {})",
-                                &instr.name, &resolved_point.x, &resolved_point.y
-                            );
-                            instructions.get_mut(&instr.name).unwrap().point = Some(resolved_point);
-                        }
+                        let resolved_point = Vector {
+                            x: (point1.x + point2.x) / 2,
+                            y: (point1.y + point2.y) / 2,
+                        };
+                        coordinate_map.insert(instr.name.clone(), resolved_point);
                     }
                 }
-                _ => {}
+                _ => {
+                    panic!("Unsupported instruction: {:?}", &instr);
+                }
             }
         }
 
-        incomplete_instructions = instructions
-            .iter()
-            .filter(|(_, instr)| instr.point.is_none())
-            .map(|(_name, instr)| instr.clone())
-            .collect::<Vec<_>>();
+        // update instructions with resolved points from coordinate_map
+        for instruction in &mut instructions {
+            if let Some(point) = coordinate_map.get(&instruction.name) {
+                instruction.point = Some(point.clone());
+            }
+        }
+
+        incomplete_instructions = filter_incomplete_instructions(&instructions);
 
         if incomplete_instructions.len() == last_incomplete_count {
             println!(
@@ -204,53 +205,17 @@ fn main() {
 
         last_incomplete_count = incomplete_instructions.len();
 
-        if instructions.get("SHOVEL").is_some()
-            && instructions.get("SHOVEL").unwrap().point.is_some()
-            && instructions.get("X").is_some()
-            && instructions.get("X").unwrap().point.is_some()
-        {
+        if coordinate_map.get("SHOVEL").is_some() && coordinate_map.get("X").is_some() {
             break;
         }
     }
 
-    if let Some(shovel) = instructions
-        .get("SHOVEL")
-        .and_then(|instr| instr.point.clone())
-    {
-        println!("The SHOVEL is at {},{}", shovel.x, shovel.y);
+    if let Some(shovel_point) = coordinate_map.get("SHOVEL") {
+        println!("The SHOVEL is at {},{}", shovel_point.x, shovel_point.y);
     }
 
-    if let Some(x) = instructions.get("X") {
-        if let Some(point) = x.point.clone() {
-            println!("The barrel is at {},{}", point.x, point.y);
-        } else {
-            println!("The barrel is not located. {:?}", &x);
-            let mut current = x.clone();
-            while current.point.is_none() {
-                println!("{:?}", &current);
-                match current.instruction_type {
-                    Type::ABSOLUTE => {
-                        break;
-                    }
-                    Type::RELATIVE(ref1) => {
-                        if let Some(next) = instructions.get(&ref1) {
-                            current = next.clone();
-                        } else {
-                            println!("Cannot resolve RELATIVE instruction for {}", ref1);
-                            break;
-                        }
-                    }
-                    Type::MIDDLE(ref1, _ref2) => {
-                        if let Some(next) = instructions.get(&ref1) {
-                            current = next.clone();
-                        } else {
-                            println!("Cannot resolve MIDDLE instruction for {}", ref1);
-                            break;
-                        }
-                    }
-                }
-            }
-        }
+    if let Some(x_point) = coordinate_map.get("X") {
+        println!("The barrel is at {},{}", x_point.x, x_point.y);
     } else {
         println!("The location X is not known.")
     }
